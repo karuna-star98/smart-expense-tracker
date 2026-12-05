@@ -1,0 +1,58 @@
+version: "3.9"
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
+      - POSTGRES_DB=expenses
+    ports: ["5433:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d expenses"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    environment:
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/expenses
+      - JWT_SECRET=${JWT_SECRET:-change-me-change-me-change-me-1234}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:5173}
+      - FX_PROVIDER=${FX_PROVIDER:-static}
+      - RUN_WORKER=false
+      - NODE_ENV=production
+      - PORT=3001
+    depends_on:
+      db:
+        condition: service_healthy
+    ports: ["3001:3001"]
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    command: ["node", "dist/worker.js"]
+    environment:
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/expenses
+      - JWT_SECRET=${JWT_SECRET:-change-me-change-me-change-me-1234}
+      - FX_PROVIDER=${FX_PROVIDER:-static}
+      - NODE_ENV=production
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        - VITE_API=${VITE_API:-http://localhost:3001}
+    ports: ["5173:80"]
+    depends_on: [api]
+
+volumes:
+  pgdata:

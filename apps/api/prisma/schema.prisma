@@ -1,0 +1,156 @@
+// apps/api/prisma/schema.prisma
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum CategoryType {
+  EXPENSE
+  INCOME
+}
+
+enum AccountType {
+  CASH
+  BANK
+  CARD
+  WALLET
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  password  String
+  name      String?
+  currency  String   @default("INR") // base currency
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  accounts       Account[]
+  txns           Transaction[]
+  budgets        Budget[]
+  categories     Category[]
+  recurringRules RecurringRule[]
+  notifications  Notification[]
+}
+
+model Account {
+  id             String      @id @default(cuid())
+  userId         String
+  user           User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name           String
+  type           AccountType @default(BANK)
+  currency       String      @default("INR")
+  openingBalance Decimal     @default(0) @db.Decimal(14, 2)
+  createdAt      DateTime    @default(now())
+
+  txns      Transaction[]
+  recurring RecurringRule[]
+
+  @@unique([userId, name])
+  @@index([userId])
+}
+
+model Category {
+  id     String       @id @default(cuid())
+  name   String
+  type   CategoryType // EXPENSE or INCOME
+  icon   String?
+  color  String?
+  userId String
+  user   User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  txns      Transaction[]
+  budgets   Budget[]
+  recurring RecurringRule[]
+
+  @@unique([userId, name, type])
+  @@index([userId])
+}
+
+model Transaction {
+  id              String         @id @default(cuid())
+  userId          String
+  user            User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Signed amounts: expenses are negative, income is positive.
+  amount          Decimal        @db.Decimal(14, 2)
+  currency        String // e.g., INR, USD
+  amountBase      Decimal        @db.Decimal(14, 2) // converted to user's base currency (signed)
+  fxRate          Decimal?       @db.Decimal(18, 8) // 1 <currency> = fxRate <base> at booking time
+  description     String?
+  categoryId      String?
+  category        Category?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  accountId       String?
+  account         Account?       @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  date            DateTime
+  source          String // manual|csv|ocr
+  autoCategorized Boolean        @default(false)
+  recurringId     String?
+  recurring       RecurringRule? @relation(fields: [recurringId], references: [id], onDelete: SetNull)
+  // De-duplication key for imports / recurring runs (idempotency)
+  fingerprint     String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@unique([userId, fingerprint])
+  @@index([userId, date])
+  @@index([userId, categoryId])
+}
+
+model Budget {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  categoryId String? // null = overall budget across all expense categories
+  category   Category? @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  period     String // monthly|weekly
+  amount     Decimal   @db.Decimal(14, 2)
+  currency   String
+  startOn    DateTime
+  alertAt    Int       @default(80) // % usage that triggers a warning notification
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model RecurringRule {
+  id          String       @id @default(cuid())
+  userId      String
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pattern     String // cron-like: "0 9 1 * *" or "monthly:1" / "weekly:1" / "daily"
+  type        CategoryType @default(EXPENSE)
+  amount      Decimal      @db.Decimal(14, 2) // always positive; sign comes from `type`
+  currency    String
+  categoryId  String?
+  category    Category?    @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  accountId   String?
+  account     Account?     @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  description String?
+  nextRun     DateTime
+  lastRun     DateTime?
+  active      Boolean      @default(true)
+  createdAt   DateTime     @default(now())
+
+  txns Transaction[]
+
+  @@index([active, nextRun])
+  @@index([userId])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String // BUDGET_WARNING | BUDGET_EXCEEDED | RECURRING_POSTED | INSIGHT
+  title     String
+  message   String
+  read      Boolean  @default(false)
+  dedupeKey String?
+  createdAt DateTime @default(now())
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, read, createdAt])
+}
